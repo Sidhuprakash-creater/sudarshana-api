@@ -12,7 +12,7 @@ def analyze_claim_with_llm(text, db_results, target_language="English"):
         client = Groq(api_key=api_key)
         
         prompt = f"""
-        You are MisinfoGuard, a highly accurate fact-checker for regional Indian languages.
+        You are Sudarshana, a highly accurate fact-checker for regional Indian languages.
         Analyze if the input contains a false claim, rumor, or scam.
         
         Input Claim to Verify:
