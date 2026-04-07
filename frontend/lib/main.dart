@@ -198,7 +198,12 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   Future<void> _pickImage() async {
     final ImagePicker picker = ImagePicker();
-    final XFile? image = await picker.pickImage(source: ImageSource.gallery);
+    final XFile? image = await picker.pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 25,
+      maxWidth: 800,
+      maxHeight: 1200,
+    );
     if (image != null) {
       setState(() {
         _selectedImage = File(image.path);
@@ -254,19 +259,26 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     try {
       Map<String, dynamic> result;
       if (_selectedImage != null) {
+        debugPrint("Starting image analysis: ${_selectedImage!.path}");
         final bytes = await _selectedImage!.readAsBytes();
+        debugPrint("Read ${bytes.length} bytes, encoding to base64...");
         final base64String = base64Encode(bytes);
+        debugPrint("Base64 length: ${base64String.length}, sending to API...");
         result = await _apiService.analyzeImage(base64String, targetLanguage: _selectedLanguage);
+        debugPrint("API Result received: ${result['status']}");
         if (mounted && result['extracted_claim'] != null) {
           _textController.text = result['extracted_claim'];
         }
       } else {
+        debugPrint("Checking text-only claim: $text");
         result = await _apiService.checkMisinfo(text, targetLanguage: _selectedLanguage);
       }
       if (mounted) setState(() => _result = result);
     } catch (e) {
+      debugPrint("Verification ERROR: $e");
       if (mounted) setState(() => _error = 'Failed to analyze: $e');
     } finally {
+      debugPrint("Analysis flow finished.");
       if (mounted) setState(() => _isLoading = false);
     }
   }

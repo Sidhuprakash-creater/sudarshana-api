@@ -3,7 +3,9 @@ import 'package:http/http.dart' as http;
 
 class ApiService {
   // Direct connection to local network IP bypasses localtunnel 503 errors and expires
+  // Using Render Cloud Backend for global stability 
   final String baseUrl = 'https://sudarshana-api.onrender.com/api';
+  // final String baseUrl = 'http://40.0.0.12:8000/api'; 
 
   Future<Map<String, dynamic>> analyzeImage(String base64Image, {String targetLanguage = "English"}) async {
     try {
@@ -11,7 +13,7 @@ class ApiService {
         Uri.parse('$baseUrl/analyze_image'),
         headers: {'Content-Type': 'application/json', 'Bypass-Tunnel-Reminder': 'true'},
         body: jsonEncode({'image': base64Image, 'target_language': targetLanguage}),
-      ).timeout(const Duration(seconds: 30));
+      ).timeout(const Duration(seconds: 60));
 
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
@@ -32,7 +34,7 @@ class ApiService {
           'Bypass-Tunnel-Reminder': 'true'
         },
         body: jsonEncode({'text': text, 'target_language': targetLanguage}),
-      ).timeout(const Duration(seconds: 30));
+      ).timeout(const Duration(seconds: 60));
 
       if (response.statusCode == 200) {
         return jsonDecode(response.body);

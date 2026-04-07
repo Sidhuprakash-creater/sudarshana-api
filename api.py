@@ -43,12 +43,14 @@ class CheckResponse(BaseModel):
 
 @app.post("/api/analyze_image", response_model=CheckResponse)
 def analyze_image(request: Dict[str, Any]):
+    print(">>> RECEIVING IMAGE ANALYSIS REQUEST")
     base64_image = request.get("image")
     target_lang = request.get("target_language", "English")
     if not base64_image:
+        print("!!! ERROR: No image data provided")
         raise HTTPException(status_code=400, detail="No image data provided")
     
-    # Use Groq Vision (llama-3.2-11b-vision-preview)
+    print(f"--- Processing image analysis (target: {target_lang}), base64 head/tail: {base64_image[:20]}...{base64_image[-20:]}")
     from groq import Groq
     import os
     import json
@@ -90,7 +92,7 @@ def analyze_image(request: Dict[str, Any]):
                     ],
                 }
             ],
-            model="meta-llama/llama-4-scout-17b-16e-instruct",
+            model="llama-3.2-11b-vision-preview",
             temperature=0.1,
         )
         content = chat_completion.choices[0].message.content
