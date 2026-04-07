@@ -6,6 +6,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:app_links/app_links.dart';
 import 'dart:io';
 import 'dart:convert';
 import 'services/api_service.dart';
@@ -80,11 +81,13 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   File? _selectedImage;
   bool _isScanningImage = false;
+  bool _isAlreadyPicking = false; // Prevent multiple gallery opens
 
   @override
   void initState() {
     super.initState();
     _initTts();
+    _initAppLinks(); // Handle volume click triggers
 
     _pulseController = AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat(reverse: true);
     _pulseAnimation = Tween<double>(begin: 0.8, end: 1.0).animate(CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut));
@@ -97,8 +100,61 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         _scanScreen();
       } else if (data == "REQUEST_CLIPBOARD") {
         _sendClipboardToOverlay();
+      } else if (data == "OPEN_APP_AND_PICK") {
+        _bringToForegroundAndPick();
+      } else if (data == "START_IMAGE_PICK_AND_ANALYZE" || data == "REQUEST_IMAGE_PICK") {
+        _pickImageForOverlay();
       }
     });
+  }
+
+  Future<void> _pickImageForOverlay() async {
+    if (_isAlreadyPicking) return;
+    _isAlreadyPicking = true;
+    try {
+      final picker = ImagePicker();
+      final XFile? picked = await picker.pickImage(
+        source: ImageSource.gallery, 
+        imageQuality: 25,
+        maxWidth: 800,
+        maxHeight: 1200,
+      );
+      if (picked != null) {
+        // Stop the bot's pulsing 
+        await FlutterOverlayWindow.shareData("IMAGE_START_PICK");
+        // Send loading state to overlay
+        await FlutterOverlayWindow.shareData("IMAGE_START_ANALYSIS");
+        
+        final bytes = await picked.readAsBytes();
+        final base64Img = base64Encode(bytes);
+        
+        // PERFORM ANALYSIS IN MAIN APP CONTEXT
+        final result = await _apiService.analyzeImage(base64Img);
+        
+        // SEND TINY JSON RESULT TO OVERLAY
+        await FlutterOverlayWindow.shareData("IMAGE_RESULT:${jsonEncode(result)}");
+      } else {
+        await FlutterOverlayWindow.shareData("IMAGE_ERROR:Cancelled");
+      }
+    } catch (e) {
+      debugPrint("Error picking image for overlay: $e");
+      await FlutterOverlayWindow.shareData("IMAGE_ERROR:$e");
+    } finally {
+      _isAlreadyPicking = false;
+    }
+  }
+
+  Future<void> _bringToForegroundAndPick() async {
+    try {
+      // 1. Force app to foreground via native intent
+      await const MethodChannel('com.example.misinfo_guard/screen_scanner').invokeMethod('openApp');
+      // 2. Wait for transition to complete
+      await Future.delayed(const Duration(milliseconds: 800));
+      // 3. Start picker
+      await _pickImageForOverlay();
+    } catch (e) {
+      debugPrint("Foreground pick failed: $e");
+    }
   }
 
   Future<void> _sendClipboardToOverlay() async {
@@ -801,6 +857,30 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       ),
     );
   }
+
+  Future<void> _initAppLinks() async {
+    final appLinks = AppLinks();
+    // Listen for Volume Click triggers (sudarshana://toggle)
+    appLinks.uriLinkStream.listen((uri) async {
+       if (uri.toString().contains("toggle")) {
+          final isVisible = await FlutterOverlayWindow.isActive();
+          if (isVisible) {
+             await FlutterOverlayWindow.closeOverlay();
+          } else {
+             await FlutterOverlayWindow.showOverlay(
+                enableDrag: false,
+                flag: OverlayFlag.focusPointer,
+                visibility: NotificationVisibility.visibilityPublic,
+                positionGravity: PositionGravity.right,
+                height: WindowSize.matchParent,
+                width: WindowSize.matchParent,
+             );
+          }
+          // Minimize the app immediately so the user stays in WhatsApp
+          SystemNavigator.pop();
+       }
+    });
+  }
 }
 
 // --- FLOATING ASSISTANT OVERLAY ---
@@ -816,7 +896,9 @@ class _FloatingAssistantBubbleState extends State<FloatingAssistantBubble> {
   bool _isExpanded = false;
   final TextEditingController _botController = TextEditingController();
   final ApiService _apiService = ApiService();
+  static const _platform = MethodChannel('com.example.misinfo_guard/screen_scanner');
   bool _isLoading = false;
+  bool _isAppAwake = false; // Flag to stop pulsing when gallery opens
   bool _isScanning = false;
   Map<String, dynamic>? _botResult;
   String _error = '';
@@ -825,8 +907,25 @@ class _FloatingAssistantBubbleState extends State<FloatingAssistantBubble> {
   @override
   void initState() {
     super.initState();
-    FlutterOverlayWindow.overlayListener.listen((data) {
-      if (data == "SCAN_ACQUIRED") {
+    FlutterOverlayWindow.overlayListener.listen((data) async {
+      if (data is Map<String, dynamic>) {
+        if (mounted) {
+          setState(() {
+            final text = data["extracted_text"]?.toString() ?? "";
+            _botResult = data;
+            if (text.isEmpty || text == "No text found") {
+              _isLoading = false;
+            } else {
+               _botController.text = text;
+               if (text.isNotEmpty && !text.contains("No text found")) {
+                 _analyzeText(text);
+               } else {
+                 _isLoading = false;
+               }
+            }
+          });
+        }
+      } else if (data == "SCAN_ACQUIRED") {
         if (mounted) {
           setState(() {
             _isScanning = false;
@@ -879,6 +978,14 @@ class _FloatingAssistantBubbleState extends State<FloatingAssistantBubble> {
             }
           });
         }
+      } else if (data == "IMAGE_START_ANALYSIS") {
+        if (mounted) setState(() { _isLoading = true; _botResult = null; _isAppAwake = true; });
+      } else if (data is String && data.startsWith("IMAGE_RESULT:")) {
+        if (mounted) setState(() { _botResult = jsonDecode(data.substring(13)); _isLoading = false; _isAppAwake = true; });
+      } else if (data is String && data.startsWith("IMAGE_ERROR:")) {
+        if (mounted) setState(() { _error = data.substring(12); _isLoading = false; _isAppAwake = true; });
+      } else if (data == "IMAGE_START_PICK") {
+        if (mounted) setState(() { _isAppAwake = true; });
       }
     });
   }
@@ -1064,19 +1171,24 @@ class _FloatingAssistantBubbleState extends State<FloatingAssistantBubble> {
                       Text("Assistant", style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 15, color: Colors.white70)),
                       GestureDetector(
                         onTap: _isLoading ? null : () async {
-                          final picker = ImagePicker();
-                          final XFile? picked = await picker.pickImage(source: ImageSource.gallery, imageQuality: 75);
-                          if (picked == null) return;
-                          setState(() { _isLoading = true; _botResult = null; _error = ''; });
+                          if (mounted) setState(() { _isLoading = true; _botResult = null; _error = ''; });
+                          // Force main app to foreground via Universal URL Scheme
                           try {
-                            final bytes = await picked.readAsBytes();
-                            final base64Img = base64Encode(bytes);
-                            final result = await _apiService.analyzeImage(base64Img);
-                            if (mounted) setState(() { _botResult = result; _botController.text = result['extracted_claim']?.toString() ?? ''; });
+                            const url = "sudarshana://open";
+                            await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
                           } catch (e) {
-                            if (mounted) setState(() => _error = 'Image analysis failed: $e');
-                          } finally {
-                            if (mounted) setState(() => _isLoading = false);
+                            debugPrint("URL Scheme failed: $e");
+                            await FlutterOverlayWindow.shareData("OPEN_APP_AND_PICK");
+                          }
+                          
+                          // PERSISTENT PULSE: Send wakeup signal repeatedly for 10 seconds 
+                          // to handle splash screen duration and slow wakeups.
+                          _isAppAwake = false;
+                          for (int i = 0; i < 20; i++) {
+                             if (!_isLoading || _botResult != null || _error.isNotEmpty || _isAppAwake) break; 
+                             // Wait briefly between pulses
+                             await Future.delayed(const Duration(milliseconds: 500));
+                             await FlutterOverlayWindow.shareData("START_IMAGE_PICK_AND_ANALYZE");
                           }
                         },
                         child: Container(
@@ -1300,7 +1412,6 @@ class _ScanningOverlayState extends State<_ScanningOverlay> with SingleTickerPro
   @override
   void dispose() {
     _controller.dispose();
-    super.dispose();
   }
 
   @override

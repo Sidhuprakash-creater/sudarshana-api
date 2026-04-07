@@ -1,5 +1,6 @@
 package com.example.misinfo_guard
 
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import io.flutter.embedding.android.FlutterActivity
@@ -21,6 +22,11 @@ class MainActivity : FlutterActivity() {
                     Toast.makeText(this, "Please enable Accessibility Service!", Toast.LENGTH_LONG).show()
                     result.error("SERVICE_ERROR", "Accessibility service not running", null)
                 }
+            } else if (call.method == "openApp") {
+                val intent = Intent(this, MainActivity::class.java)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                startActivity(intent)
+                result.success(null)
             } else {
                 result.notImplemented()
             }

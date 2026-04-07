@@ -43,10 +43,13 @@ class MisinfoAccessibilityService : AccessibilityService() {
     }
 
     private fun triggerBot() {
-        val intent = packageManager.getLaunchIntentForPackage(packageName)
-        if (intent != null) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            val intent = Intent(Intent.ACTION_VIEW)
+            intent.data = android.net.Uri.parse("sudarshana://toggle")
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             startActivity(intent)
+        } catch (e: Exception) {
+            Log.e("MisinfoScan", "Failed to trigger bot via URL: ${e.message}")
         }
     }
 

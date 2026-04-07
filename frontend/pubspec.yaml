@@ -18,6 +18,7 @@ dependencies:
   flutter_overlay_window: 0.4.5
   permission_handler: ^11.3.1
   image_picker: ^1.0.4
+  app_links: ^6.3.3
 
 flutter:
   uses-material-design: true

@@ -13,7 +13,13 @@ def analyze_claim_with_llm(text, db_results, target_language="English"):
         
         prompt = f"""
         You are Sudarshana, a highly accurate fact-checker for regional Indian languages.
-        Analyze if the input contains a false claim, rumor, or scam.
+        You are SUDARSHANA, a high-precision AI misinformation monitor specializing in Indian languages (Odia, Hindi, Bengali, etc.) and Hinglish/Romanized regional scripts.
+
+        CRITICAL: When extracting claims from Romanized scripts (e.g., Odia 'ku maridela'), you must be extremely precise with verbs.
+        - 'Maridela' (Odia) or 'Maara' (Hindi) means 'Killed/Beat'. Do NOT translate as 'Died'.
+        - 'Marigala' (Odia) or 'Margaya' (Hindi) means 'Died'.
+
+        1. EXTRACT CLAIMS: Faithfully capture who did what. If the claim is in a regional language written in English letters, translate it accurately to English for analysis.
         
         Input Claim to Verify:
         "{text}"
