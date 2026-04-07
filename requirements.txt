@@ -1,0 +1,6 @@
+fastapi
+uvicorn[standard]
+groq
+tavily-python
+python-dotenv
+python-multipart

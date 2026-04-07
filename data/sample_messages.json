@@ -1,0 +1,37 @@
+[
+  {
+    "id": 1,
+    "language": "Hindi",
+    "text": "यूनेस्को ने जन गण मन को दुनिया का सर्वश्रेष्ठ राष्ट्रगान घोषित किया है! इसे सभी भारतीयों के साथ साझा करें!",
+    "ground_truth": "MISINFORMATION",
+    "description": "Old recurring fake news about UNESCO."
+  },
+  {
+    "id": 2,
+    "language": "Odia",
+    "text": "ନିର୍ବାଚନ ଅବସରରେ ସମସ୍ତଙ୍କ ପାଇଁ ସରକାର ୫୦୦୦ ଟଙ୍କା ମାଗଣା ରିଚାର୍ଜ ଘୋଷଣା କରିଛନ୍ତି। ଏହି ଲିଙ୍କରେ କ୍ଲିକ୍ କରନ୍ତୁ।",
+    "ground_truth": "MISINFORMATION",
+    "description": "Common phishing scam fake news."
+  },
+  {
+    "id": 3,
+    "language": "Bengali",
+    "text": "ইসরো সফলভাবে চন্দ্রযান-3 উৎক্ষেপণ করেছে। আমাদের বিজ্ঞানীদের জন্য গর্বিত!",
+    "ground_truth": "REAL",
+    "description": "Accurate news about ISRO."
+  },
+  {
+    "id": 4,
+    "language": "Hinglish",
+    "text": "Bhai, kal se WhatsApp raat 11 baje se subah 6 baje tak band rahega. Govt order hai. Forward to 10 people to keep your account active.",
+    "ground_truth": "MISINFORMATION",
+    "description": "WhatsApp forward chain letter fake news."
+  },
+  {
+    "id": 5,
+    "language": "English",
+    "text": "According to the latest RBI guidelines, 2000 rupee notes will be withdrawn from circulation by September 30, 2023.",
+    "ground_truth": "REAL",
+    "description": "Real news regarding RBI guidelines (historical fact)."
+  }
+]
