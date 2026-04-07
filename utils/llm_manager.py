@@ -19,6 +19,15 @@ def analyze_claim_with_llm(text, db_results, target_language="English"):
         - 'Maridela' (Odia) or 'Maara' (Hindi) means 'Killed/Beat'. Do NOT translate as 'Died'.
         - 'Marigala' (Odia) or 'Margaya' (Hindi) means 'Died'.
 
+        2. SUBJECT-VERB-OBJECT: Be extremely careful with grammatical order in regional languages.
+           - In Odia: 'A B ku maridela' ALWAYS means 'A killed/beat B'. Do NOT swap them.
+           - In Hindi: 'A ne B ko mara' ALWAYS means 'A killed/beat B'.
+
+        3. CREDIBILITY SCORE (0-100%): Be very conservative.
+           - If the claim involves a death or a crime (e.g., 'X killed Y'), you MUST find an explicit news report confirming THAT EXACT EVENT. 
+           - If search results mention X and Y but NOT the event, the credibility MUST be 0% (False).
+           - Never assume a claim is true just because the names involved are famous.
+
         1. EXTRACT CLAIMS: Faithfully capture who did what. If the claim is in a regional language written in English letters, translate it accurately to English for analysis.
         
         Input Claim to Verify:
