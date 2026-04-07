@@ -1004,17 +1004,21 @@ class _FloatingAssistantBubbleState extends State<FloatingAssistantBubble> {
 
   Future<void> _analyzeText(String text) async {
     if (text.trim().isEmpty) return;
+    debugPrint("BOT: Starting analysis for text: $text");
     setState(() {
       _isLoading = true;
       _error = '';
     });
-
+ 
     try {
       final result = await _apiService.checkMisinfo(text);
+      debugPrint("BOT: Result received: ${result['status']}");
       if (mounted) setState(() => _botResult = result);
     } catch (e) {
+      debugPrint("BOT: ERROR: $e");
       if (mounted) setState(() => _error = 'Error: $e');
     } finally {
+      debugPrint("BOT: Analysis flow finished.");
       if (mounted) setState(() => _isLoading = false);
     }
   }
@@ -1184,41 +1188,30 @@ class _FloatingAssistantBubbleState extends State<FloatingAssistantBubble> {
                       GestureDetector(
                         onTap: _isLoading ? null : () async {
                           if (mounted) setState(() { _isLoading = true; _botResult = null; _error = ''; });
-                          // Force main app to foreground via Universal URL Scheme
                           try {
                             const url = "sudarshana://open";
                             await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
                           } catch (e) {
-                            debugPrint("URL Scheme failed: $e");
                             await FlutterOverlayWindow.shareData("OPEN_APP_AND_PICK");
                           }
                           
-                          // PERSISTENT PULSE: Send wakeup signal repeatedly for 10 seconds 
-                          // to handle splash screen duration and slow wakeups.
                           _isAppAwake = false;
                           for (int i = 0; i < 20; i++) {
                              if (!_isLoading || _botResult != null || _error.isNotEmpty || _isAppAwake) break; 
-                             // Wait briefly between pulses
                              await Future.delayed(const Duration(milliseconds: 500));
                              await FlutterOverlayWindow.shareData("START_IMAGE_PICK_AND_ANALYZE");
                           }
                         },
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          padding: const EdgeInsets.all(6),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF25D366).withOpacity(0.15),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: const Color(0xFF25D366).withOpacity(0.3)),
+                            color: Colors.white.withOpacity(0.05),
+                            borderRadius: BorderRadius.circular(8),
                           ),
-                          child: Row(
-                            children: [
-                              if (_isLoading)
-                                const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF25D366)))
-                              else
-                                const Icon(Icons.image_search_rounded, size: 12, color: Color(0xFF25D366)),
-                              const SizedBox(width: 6),
-                              Text(_isLoading ? "Analyzing..." : "Upload Image", style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w700, color: const Color(0xFF25D366))),
-                            ],
+                          child: Icon(
+                            _isLoading ? Icons.hourglass_empty : Icons.attach_file, 
+                            size: 16, 
+                            color: const Color(0xFF25D366)
                           ),
                         ),
                       ),

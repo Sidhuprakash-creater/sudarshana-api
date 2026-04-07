@@ -13,7 +13,7 @@ class ApiService {
         Uri.parse('$baseUrl/analyze_image'),
         headers: {'Content-Type': 'application/json', 'Bypass-Tunnel-Reminder': 'true'},
         body: jsonEncode({'image': base64Image, 'target_language': targetLanguage}),
-      ).timeout(const Duration(seconds: 60));
+      ).timeout(const Duration(seconds: 120));
 
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
@@ -34,7 +34,7 @@ class ApiService {
           'Bypass-Tunnel-Reminder': 'true'
         },
         body: jsonEncode({'text': text, 'target_language': targetLanguage}),
-      ).timeout(const Duration(seconds: 60));
+      ).timeout(const Duration(seconds: 120));
 
       if (response.statusCode == 200) {
         return jsonDecode(response.body);

@@ -128,15 +128,23 @@ def analyze_image(request: Dict[str, Any]):
 
 @app.post("/api/check", response_model=CheckResponse)
 def check_misinfo(request: CheckRequest):
+    print(f">>> RECEIVING TEXT CHECK REQUEST: {request.text[:30]}...")
     text = request.text
     target_lang = request.target_language
     
     if not text.strip():
+        print("!!! ERROR: Text cannot be empty")
         raise HTTPException(status_code=400, detail="Text cannot be empty")
         
+    print("--- Running MuRIL classifier...")
     is_suspicious_muril, muril_score = classifier.is_suspicious(text)
+    
+    print("--- Running Tavily Search...")
     search_results = search_news(text)
+    
+    print(f"--- Search done (found {len(search_results)} results). Running LLM analysis...")
     llm_response = analyze_claim_with_llm(text, search_results, target_lang)
+    print(">>> Text Analysis COMPLETE.")
     
     status = llm_response.get("status", "SUSPICIOUS").upper()
     label = llm_response.get("label", status)

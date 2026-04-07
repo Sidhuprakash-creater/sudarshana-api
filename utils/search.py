@@ -10,7 +10,7 @@ def search_news(query):
         client = TavilyClient(api_key=api_key)
         query_truncated = query[:100] + "..." if len(query) > 100 else query
         response = client.search(
-            query=f"'{query_truncated}' current status news India",
+            query=f"{query_truncated} fact check India",
             search_depth="basic",
             max_results=3
         )
