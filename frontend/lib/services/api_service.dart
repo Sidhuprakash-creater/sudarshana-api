@@ -3,7 +3,7 @@ import 'package:http/http.dart' as http;
 
 class ApiService {
   // Direct connection to local network IP bypasses localtunnel 503 errors and expires
-  final String baseUrl = 'http://10.70.239.140:8000/api';
+  final String baseUrl = 'https://sudarshana-api.onrender.com/api';
 
   Future<Map<String, dynamic>> analyzeImage(String base64Image, {String targetLanguage = "English"}) async {
     try {

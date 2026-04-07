@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-app = FastAPI(title="MisinfoGuard API")
+app = FastAPI(title="SUDARSHANA API")
 
 # Setup CORS for Flutter web / emulator access
 app.add_middleware(
@@ -21,6 +21,10 @@ app.add_middleware(
 )
 
 classifier = MurilDetector()
+
+@app.get("/")
+def root():
+    return {"status": "online", "service": "SUDARSHANA AI Truth Verification API", "version": "1.0.0"}
 
 class CheckRequest(BaseModel):
     text: str
