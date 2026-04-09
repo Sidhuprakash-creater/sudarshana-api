@@ -7,14 +7,57 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:app_links/app_links.dart';
+import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 import 'services/api_service.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 
-void main() {
+// Global Key to allow Bot to trigger HomeScreen methods
+final GlobalKey homeKey = GlobalKey();
+
+StreamSubscription? _overlaySubscription;
+bool _pendingGalleryRequest = false; // Global flag to catch signal even if app is backgrounded/killing
+
+void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const MisinfoGuardApp());
+  
+  try {
+    await _overlaySubscription?.cancel();
+    _overlaySubscription = FlutterOverlayWindow.overlayListener.listen((data) async {
+      print("MAIN_APP: Received data -> $data");
+      
+      dynamic state;
+      for (int i = 0; i < 20; i++) {
+          state = homeKey.currentState;
+          if (state != null) break;
+          await Future.delayed(const Duration(milliseconds: 250));
+      }
+
+      if (data == "OPEN_APP_AND_PICK" || data == "START_IMAGE_PICK_AND_ANALYZE" || data == "REQUEST_IMAGE_PICK") {
+       print("MAIN_APP: Received PICK REQUEST. Flagging and Waking...");
+       _pendingGalleryRequest = true;
+       
+       // Wake native side
+       try {
+         await const MethodChannel('com.example.misinfo_guard/screen_scanner').invokeMethod('openApp');
+       } catch (e) {
+         print("Native wake failure: $e");
+       }
+
+       if (state != null) {
+          state._bringToForegroundAndPick();
+       }
+    } else if (state != null) {
+       if (data == "REQUEST_SCREEN_SCAN") state._scanScreen();
+       if (data == "REQUEST_CLIPBOARD") state._sendClipboardToOverlay();
+    }
+    });
+  } catch (e) {
+    print("Overlay listener error: $e");
+  }
 }
 
 // Overlay Entry Point for the Floating Bot
@@ -49,7 +92,7 @@ class MisinfoGuardApp extends StatelessWidget {
           ThemeData.dark().textTheme,
         ),
       ),
-      home: const HomeScreen(),
+      home: HomeScreen(key: homeKey),
     );
   }
 }
@@ -83,26 +126,38 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   bool _isScanningImage = false;
   bool _isAlreadyPicking = false; // Prevent multiple gallery opens
 
+  // ── Voice to Text ──
+  late stt.SpeechToText _speech;
+  bool _isListening = false;
+  bool _speechAvailable = false;
+  bool _isSpeechProcessing = false;
+
+  // ── Early Warnings ──
+  List<dynamic> _earlyWarnings = [];
+
+  // ── APK Security ──
+  Map<String, dynamic>? _apkResult;
+  bool _isAnalyzingApk = false;
+
   @override
   void initState() {
     super.initState();
     _initTts();
+    _initSpeech();
     _initAppLinks(); // Handle volume click triggers
+    _initNotifications();
+    _fetchAndShowEarlyWarnings();
 
     _pulseController = AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat(reverse: true);
     _pulseAnimation = Tween<double>(begin: 0.8, end: 1.0).animate(CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut));
 
     _shimmerController = AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat();
     
-    // Listen for requests from Overlay
-    FlutterOverlayWindow.overlayListener.listen((data) {
-      if (data == "REQUEST_SCREEN_SCAN") {
-        _scanScreen();
-      } else if (data == "REQUEST_CLIPBOARD") {
-        _sendClipboardToOverlay();
-      } else if (data == "OPEN_APP_AND_PICK") {
-        _bringToForegroundAndPick();
-      } else if (data == "START_IMAGE_PICK_AND_ANALYZE" || data == "REQUEST_IMAGE_PICK") {
+    // Check if we opened the app because of a Bot Signal
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_pendingGalleryRequest) {
+        print("PENDING_REQUEST: Triggering picker on startup...");
+        _pendingGalleryRequest = false;
         _pickImageForOverlay();
       }
     });
@@ -208,6 +263,110 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       setState(() {
         _selectedImage = File(image.path);
         _result = null; // Clear previous results when new image is uploaded
+      });
+    }
+  }
+
+  // ── Speech to Text ──
+  Future<void> _initSpeech() async {
+    _speech = stt.SpeechToText();
+    _speechAvailable = await _speech.initialize(
+      onError: (e) {
+        debugPrint('STT Error: ${e.errorMsg}');
+        if (mounted) setState(() => _isListening = false);
+      },
+      onStatus: (status) {
+        debugPrint('STT Status: $status');
+        if (status == 'done' || status == 'notListening') {
+          if (mounted) setState(() => _isListening = false);
+        }
+      },
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _toggleListening() async {
+    if (_isSpeechProcessing) return;
+    
+    if (!_speechAvailable) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Speech recognition not available on this device.'),
+          backgroundColor: Colors.redAccent,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      );
+      return;
+    }
+
+    _isSpeechProcessing = true;
+    try {
+      if (_speech.isListening) {
+        await _speech.stop();
+        setState(() => _isListening = false);
+        return;
+      }
+
+      // Map selected language to best available device locale
+      String targetLangCode = 'en';
+      if (_selectedLanguage == 'Hindi') targetLangCode = 'hi';
+      else if (_selectedLanguage == 'Bengali') targetLangCode = 'bn';
+      else if (_selectedLanguage == 'Telugu') targetLangCode = 'te';
+      else if (_selectedLanguage == 'Odia') targetLangCode = 'or'; // 'or' or 'od' for Odia
+
+      // Find the best matching locale dynamically
+      String matchingLocale = 'en_US'; // Fallback
+      try {
+        var locales = await _speech.locales();
+        for (var localeName in locales) {
+           if (localeName.localeId.toLowerCase().startsWith(targetLangCode)) {
+              matchingLocale = localeName.localeId;
+              break;
+           }
+        }
+        // Special case for Odia (sometimes coded as 'od')
+        if (targetLangCode == 'or' && matchingLocale == 'en_US') {
+          for (var localeName in locales) {
+             if (localeName.localeId.toLowerCase().startsWith('od')) {
+                matchingLocale = localeName.localeId;
+                break;
+             }
+          }
+        }
+        debugPrint("STT Requesting language: $_selectedLanguage, Matched Locale: $matchingLocale");
+      } catch (e) {
+        debugPrint("Error fetching STT locales: $e");
+      }
+
+      // Clear any stuck state safely. Delay slightly so cancel has time to cascade in STT service.
+      await _speech.cancel();
+      await Future.delayed(const Duration(milliseconds: 100));
+
+      setState(() => _isListening = true);
+      
+      await _speech.listen(
+        localeId: matchingLocale,
+        listenFor: const Duration(seconds: 30),
+        pauseFor: const Duration(seconds: 4),
+        onResult: (result) {
+          if (mounted) {
+            setState(() {
+              _textController.text = result.recognizedWords;
+              _textController.selection = TextSelection.fromPosition(
+                TextPosition(offset: _textController.text.length),
+              );
+            });
+          }
+        },
+      );
+    } catch (e) {
+      debugPrint("STT Listen Exception: $e");
+      setState(() => _isListening = false);
+    } finally {
+      // Debounce: prevent further clicks for a short time after transitioning state
+      Future.delayed(const Duration(milliseconds: 600), () {
+        if (mounted) _isSpeechProcessing = false;
       });
     }
   }
@@ -348,6 +507,53 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           children: [
             // ── HERO HEADER ──
             _buildHeroHeader(),
+
+            // ── EARLY WARNING TICKER ──
+            if (_earlyWarnings.isNotEmpty)
+              Container(
+                margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.red.withOpacity(0.15),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.redAccent.withOpacity(0.5)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.warning_amber_rounded, color: Colors.orangeAccent, size: 20),
+                        const SizedBox(width: 8),
+                        Text("Active Alerts in India", style: GoogleFonts.inter(color: Colors.orangeAccent, fontWeight: FontWeight.bold)),
+                        const Spacer(),
+                        // ── DEMO BUTTON ──
+                        TextButton(
+                          onPressed: () => _showInAppNotification(
+                            "⚠️ Demo Alert: WhatsApp Scams", 
+                            "This is a sample of how real regional alerts will look on your phone when they happen in real-time."
+                          ),
+                          style: TextButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            minimumSize: const Size(50, 20),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: Text(
+                            "TEST ALERT",
+                            style: TextStyle(color: const Color(0xFF25D366).withOpacity(0.7), fontSize: 10, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    for (var w in _earlyWarnings)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6.0),
+                        child: Text("• ${w['title']}: ${w['description']}", style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.4)),
+                      ),
+                  ]
+                )
+              ),
             
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -384,14 +590,52 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                       ),
                     ),
                   ),
+                  
+                  // ── VERIFICATION RESULTS ──
+                  if (_isLoading)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 32),
+                      child: Column(
+                        children: [
+                          CircularProgressIndicator(color: Color(0xFF25D366)),
+                          SizedBox(height: 12),
+                          Text("Sudarshana AI Analyzing claim...", style: TextStyle(color: Colors.white70, fontStyle: FontStyle.italic)),
+                        ],
+                      ),
+                    ),
 
                   if (_result != null) ...[
                     const SizedBox(height: 24),
-                    _buildResultSections(_result!),
+                    _buildResultReport(_result!),
+                    const SizedBox(height: 20),
+                    ElevatedButton.icon(
+                      onPressed: () => setState(() => _result = null),
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: const Text("VERIFY ANOTHER"),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.white.withOpacity(0.05),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ],
+
+                  // ── APK ANALYSIS RESULTS ──
+
+                  if (_apkResult != null) ...[
+                    const SizedBox(height: 24),
+                    _buildAPKResultReport(_apkResult!),
+                  ],
+
+                  // ── SECURITY SHIELD TRIGGER ──
+                  if (_apkResult == null && !_isAnalyzingApk) ...[
+                    const SizedBox(height: 32),
+                    _buildSecurityShieldTrigger(),
                   ],
 
                   // ── FEATURES SECTION ──
-                  if (_result == null) ...[
+                  if (_result == null && _apkResult == null) ...[
                     const SizedBox(height: 36),
                     _buildFeaturesSection(),
                     const SizedBox(height: 24),
@@ -405,6 +649,304 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildSecurityShieldTrigger() {
+    return GestureDetector(
+      onTap: _pickAndAnalyzeAPK,
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [const Color(0xFF1F2C34), const Color(0xFF101D25)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: const Color(0xFF25D366).withOpacity(0.3), width: 1.5),
+          boxShadow: [
+            BoxShadow(color: const Color(0xFF25D366).withOpacity(0.05), blurRadius: 20, spreadRadius: 2),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF25D366).withOpacity(0.1),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.shield_outlined, color: Color(0xFF25D366), size: 32),
+            ),
+            const SizedBox(width: 18),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text("Security Shield", style: GoogleFonts.inter(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 18, letterSpacing: 0.5)),
+                  const SizedBox(height: 4),
+                  Text("Pick an APK file to check for malware and hidden spying permissions.", style: TextStyle(color: Colors.white.withOpacity(0.5), fontSize: 13, height: 1.4)),
+                ],
+              ),
+            ),
+            Icon(Icons.arrow_forward_ios, color: Colors.white.withOpacity(0.3), size: 16),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAPKResultReport(Map<String, dynamic> data) {
+    final verdict = data['verdict'] ?? 'UNKNOWN';
+    final riskScore = data['risk_score'] ?? 0;
+    
+    Color mainColor = const Color(0xFF25D366);
+    IconData icon = Icons.check_circle_outline;
+    if (verdict == 'HIGH_RISK') {
+      mainColor = const Color(0xFFFF4B4B);
+      icon = Icons.gpp_maybe;
+    } else if (verdict == 'WARNING') {
+      mainColor = const Color(0xFFFFB300);
+      icon = Icons.warning_amber_rounded;
+    }
+
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: mainColor.withOpacity(0.08),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: mainColor.withOpacity(0.3), width: 2),
+          ),
+          child: Column(
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, color: mainColor, size: 36),
+                  const SizedBox(width: 12),
+                  Text(
+                    verdict == 'SAFE' ? "APP IS SECURE" : (verdict == 'WARNING' ? "POTENTIAL RISK" : "HIGH SECURITY RISK"),
+                    style: GoogleFonts.inter(color: mainColor, fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: 1),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              const Divider(color: Colors.white10),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  _buildScanDetail("App", data['app_name']),
+                  _buildScanDetail("Risk", "$riskScore%"),
+                  _buildScanDetail("Version", data['version']),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        _buildExpandingPart(
+          '📊 Security Summary', 
+          data['analysis_summary'] ?? '', 
+          Icons.analytics_outlined,
+          color: mainColor,
+        ),
+        const SizedBox(height: 12),
+        if ((data['suspicious_permissions'] as List).isNotEmpty)
+          _buildExpandingPart(
+            '⚠️ Suspicious Permissions', 
+            (data['suspicious_permissions'] as List).join("\n\n"),
+            Icons.security_update_warning,
+            color: Colors.orangeAccent,
+          ),
+        const SizedBox(height: 20),
+        ElevatedButton.icon(
+          onPressed: () => setState(() => _apkResult = null),
+          icon: const Icon(Icons.refresh, size: 18),
+          label: const Text("SCAN ANOTHER FILE"),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: Colors.white.withOpacity(0.05),
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildScanDetail(String label, String value) {
+    return Column(
+      children: [
+        Text(label, style: TextStyle(color: Colors.white.withOpacity(0.4), fontSize: 11, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 4),
+        Text(value, style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700)),
+      ],
+    );
+  }
+
+  Widget _buildResultReport(Map<String, dynamic> data) {
+    final status = data['status'] ?? 'UNKNOWN';
+    final label = data['label'] ?? status;
+    final score = data['credibility_score'] ?? 0;
+    
+    Color mainColor = const Color(0xFF25D366);
+    IconData icon = Icons.check_circle_outline;
+    
+    if (status == 'FAKE' || status == 'MISINFORMATION') {
+      mainColor = const Color(0xFFFF4B4B);
+      icon = Icons.dangerous_outlined;
+    } else if (status == 'SUSPICIOUS' || status == 'UNVERIFIED') {
+      mainColor = const Color(0xFFFFB300);
+      icon = Icons.warning_amber_rounded;
+    }
+
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: mainColor.withOpacity(0.08),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: mainColor.withOpacity(0.3), width: 2),
+          ),
+          child: Column(
+            children: [
+              // Icon + Label — uses FittedBox to prevent overflow
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, color: mainColor, size: 32),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        label.toUpperCase(),
+                        style: GoogleFonts.inter(
+                          color: mainColor,
+                          fontSize: 22,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.5,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: LinearProgressIndicator(
+                  value: score / 100,
+                  minHeight: 8,
+                  backgroundColor: Colors.white.withOpacity(0.1),
+                  valueColor: AlwaysStoppedAnimation<Color>(mainColor),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text("Trust Score", style: TextStyle(color: Colors.white.withOpacity(0.5), fontSize: 12)),
+                  Text("$score%", style: GoogleFonts.inter(color: mainColor, fontWeight: FontWeight.w900, fontSize: 20)),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        _buildExpandingPart(
+          '🎯 Extracted Claim', 
+          data['extracted_claim'] ?? 'N/A', 
+          Icons.psychology_outlined,
+          color: Colors.blueAccent,
+        ),
+        const SizedBox(height: 12),
+        _buildExpandingPart(
+          '🔍 Explanation', 
+          data['explanation'] ?? 'No explanation provided.', 
+          Icons.info_outline,
+          color: mainColor,
+        ),
+        if ((data['suspicious_phrases'] as List).isNotEmpty) ...[
+          const SizedBox(height: 12),
+          _buildExpandingPart(
+            '⚠️ Warning Signs', 
+            (data['suspicious_phrases'] as List).join(", "), 
+            Icons.new_releases_outlined,
+            color: Colors.orangeAccent,
+          ),
+        ],
+        if ((data['sources'] as List).isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white.withOpacity(0.04),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Colors.cyanAccent.withOpacity(0.2)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.link, color: Colors.cyanAccent, size: 18),
+                    SizedBox(width: 8),
+                    Text('🔗 Evidence Sources', style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 14)),
+                  ],
+                ),
+                const Divider(color: Colors.white10, height: 20),
+                ...(data['sources'] as List).map((s) => InkWell(
+                  onTap: () => _launchUrl(s['url'] ?? ''),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.open_in_new, size: 14, color: Colors.cyanAccent),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                s['title'] ?? 'Source',
+                                style: const TextStyle(
+                                  color: Colors.cyanAccent,
+                                  decoration: TextDecoration.underline,
+                                  decorationColor: Colors.cyanAccent,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                s['url'] ?? '',
+                                style: TextStyle(color: Colors.white.withOpacity(0.35), fontSize: 11),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )),
+              ],
+            ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -513,7 +1055,15 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               icon: const Icon(Icons.keyboard_arrow_down, color: Color(0xFF25D366), size: 20),
               style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w500, fontSize: 14),
               items: _languages.map((l) => DropdownMenuItem(value: l, child: Text(l))).toList(),
-              onChanged: (v) { if (v != null) setState(() => _selectedLanguage = v); },
+              onChanged: (v) { 
+                if (v != null) {
+                  setState(() {
+                    _selectedLanguage = v;
+                    _result = null; 
+                  });
+                  _fetchAndShowEarlyWarnings();
+                }
+              },
             ),
           ),
         ],
@@ -525,13 +1075,25 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   //  INPUT TEXT FIELD (Glowing Border)
   // ═══════════════════════════════════════════
   Widget _buildInputTextField() {
-    return Container(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 300),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF25D366).withOpacity(0.2), width: 1.5),
+        border: Border.all(
+          color: _isListening
+              ? Colors.redAccent.withOpacity(0.7)
+              : const Color(0xFF25D366).withOpacity(0.2),
+          width: _isListening ? 2.0 : 1.5,
+        ),
         color: Colors.white.withOpacity(0.04),
         boxShadow: [
-          BoxShadow(color: const Color(0xFF25D366).withOpacity(0.05), blurRadius: 20, spreadRadius: 0),
+          BoxShadow(
+            color: _isListening
+                ? Colors.redAccent.withOpacity(0.15)
+                : const Color(0xFF25D366).withOpacity(0.05),
+            blurRadius: 20,
+            spreadRadius: 0,
+          ),
         ],
       ),
       child: Column(
@@ -543,8 +1105,55 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               children: [
                 Icon(Icons.chat_bubble_outline, color: const Color(0xFF25D366).withOpacity(0.6), size: 16),
                 const SizedBox(width: 8),
-                Text('Message to verify', style: TextStyle(color: Colors.white.withOpacity(0.4), fontSize: 11, fontWeight: FontWeight.w600, letterSpacing: 0.5)),
+                Text(
+                  _isListening ? 'Listening...' : 'Message to verify',
+                  style: TextStyle(
+                    color: _isListening ? Colors.redAccent.withOpacity(0.9) : Colors.white.withOpacity(0.4),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.5,
+                  ),
+                ),
                 const Spacer(),
+                // ── MIC BUTTON ──
+                GestureDetector(
+                  onTap: _toggleListening,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: _isListening
+                          ? Colors.redAccent.withOpacity(0.2)
+                          : Colors.white.withOpacity(0.07),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: _isListening
+                            ? Colors.redAccent.withOpacity(0.5)
+                            : Colors.white.withOpacity(0.1),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          _isListening ? Icons.stop_circle : Icons.mic,
+                          color: _isListening ? Colors.redAccent : Colors.white54,
+                          size: 14,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _isListening ? 'Stop' : 'Voice',
+                          style: TextStyle(
+                            color: _isListening ? Colors.redAccent : Colors.white54,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                // ── UPLOAD BUTTON ──
                 GestureDetector(
                   onTap: _isScanningImage ? null : _pickImage,
                   child: Container(
@@ -845,26 +1454,110 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     );
   }
 
-  Widget _buildExpandingPart(String title, String body, IconData icon, {Widget? action}) {
+  Widget _buildExpandingPart(String title, String body, IconData icon, {Widget? action, Color? color}) {
+    final themeColor = color ?? const Color(0xFF25D366);
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: Colors.white.withOpacity(0.04),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withOpacity(0.08)),
+        border: Border.all(color: themeColor.withOpacity(0.12)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Flexible(child: Row(children: [Icon(icon, color: const Color(0xFF25D366), size: 20), const SizedBox(width: 8), Flexible(child: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)))])),
-              if (action != null) action,
+              Icon(icon, color: themeColor, size: 18),
+              const SizedBox(width: 8),
+              const SizedBox(width: 8),
+              Expanded(child: Text(title, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white.withOpacity(0.9)))),
+              if (action != null) ...[
+                const Spacer(),
+                action,
+              ],
             ],
           ),
-          Divider(color: Colors.white.withOpacity(0.06)),
-          MarkdownBody(data: body, styleSheet: MarkdownStyleSheet(p: const TextStyle(color: Colors.white70, height: 1.5))),
+          const Divider(color: Colors.white10, height: 24),
+          Text(
+            body,
+            style: TextStyle(color: Colors.white.withOpacity(0.6), fontSize: 13, height: 1.5),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _initNotifications() async {
+     // Local Notification System initialized (In-app visual only to ensure build success)
+  }
+
+  Future<void> _fetchAndShowEarlyWarnings() async {
+    final warnings = await _apiService.fetchEarlyWarnings(
+      region: 'India', 
+      targetLanguage: _selectedLanguage,
+    );
+    if (warnings.isNotEmpty && mounted) {
+      setState(() => _earlyWarnings = warnings);
+      
+      // Trigger Premium In-App Notification (Flash Banner) ONLY for real specific viral threats
+      for (var w in warnings) {
+        if (w['is_real_alert'] == true) {
+          _showInAppNotification(w['title'], w['description']);
+          await Future.delayed(const Duration(milliseconds: 1500));
+        }
+      }
+    }
+  }
+
+  Future<void> _pickAndAnalyzeAPK() async {
+    try {
+      final String? path = await const MethodChannel('com.example.misinfo_guard/screen_scanner')
+          .invokeMethod<String>('pickApkFile');
+
+      if (path != null) {
+        setState(() {
+          _isAnalyzingApk = true;
+          _apkResult = null;
+          _error = "";
+        });
+
+        final analysis = await _apiService.analyzeApk(path);
+        
+        setState(() {
+          _apkResult = analysis;
+          _isAnalyzingApk = false;
+        });
+      }
+    } catch (e) {
+      setState(() {
+        _isAnalyzingApk = false;
+        _error = "APK Analysis failed: $e";
+      });
+    }
+  }
+
+  void _showInAppNotification(String title, String body) {
+    ScaffoldMessenger.of(context).showMaterialBanner(
+      MaterialBanner(
+        backgroundColor: const Color(0xFF1F2C34),
+        leading: const Icon(Icons.warning_amber_rounded, color: Colors.orangeAccent, size: 28),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text("⚠️ REGIONAL EARLY WARNING", style: GoogleFonts.inter(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.orangeAccent, letterSpacing: 0.5)),
+            const SizedBox(height: 4),
+            Text(title, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: Colors.white)),
+            const SizedBox(height: 2),
+            Text(body, style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.4)),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => ScaffoldMessenger.of(context).hideCurrentMaterialBanner(),
+            child: const Text('DISMISS', style: TextStyle(color: Color(0xFF25D366), fontWeight: FontWeight.bold)),
+          ),
         ],
       ),
     );
@@ -872,9 +1565,11 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   Future<void> _initAppLinks() async {
     final appLinks = AppLinks();
-    // Listen for Volume Click triggers (sudarshana://toggle)
     appLinks.uriLinkStream.listen((uri) async {
-       if (uri.toString().contains("toggle")) {
+       debugPrint("APP_LINKS: Received URI -> $uri");
+       if (uri.toString().contains("pick")) {
+          _pickImageForOverlay();
+       } else if (uri.toString().contains("toggle")) {
           final isVisible = await FlutterOverlayWindow.isActive();
           if (isVisible) {
              await FlutterOverlayWindow.closeOverlay();
@@ -888,8 +1583,12 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                 width: WindowSize.matchParent,
              );
           }
-          // Minimize the app immediately so the user stays in WhatsApp
-          SystemNavigator.pop();
+          // Immediately minimize the main app so it doesn't interrupt the user's workflow
+          try {
+             await const MethodChannel('com.example.misinfo_guard/screen_scanner').invokeMethod('moveToBackground');
+          } catch (e) {
+             debugPrint("Failed to move to background: $e");
+          }
        }
     });
   }
@@ -910,6 +1609,7 @@ class _FloatingAssistantBubbleState extends State<FloatingAssistantBubble> {
   final ApiService _apiService = ApiService();
   static const _platform = MethodChannel('com.example.misinfo_guard/screen_scanner');
   bool _isLoading = false;
+  bool _isPickingImage = false; // Separate state for gallery picking
   bool _isAppAwake = false; // Flag to stop pulsing when gallery opens
   bool _isScanning = false;
   Map<String, dynamic>? _botResult;
@@ -991,15 +1691,42 @@ class _FloatingAssistantBubbleState extends State<FloatingAssistantBubble> {
           });
         }
       } else if (data == "IMAGE_START_ANALYSIS") {
-        if (mounted) setState(() { _isLoading = true; _botResult = null; _isAppAwake = true; });
+        if (mounted) setState(() { _isLoading = true; _isPickingImage = false; _botResult = null; _isAppAwake = true; });
       } else if (data is String && data.startsWith("IMAGE_RESULT:")) {
-        if (mounted) setState(() { _botResult = jsonDecode(data.substring(13)); _isLoading = false; _isAppAwake = true; });
+        if (mounted) setState(() { _botResult = jsonDecode(data.substring(13)); _isLoading = false; _isPickingImage = false; _isAppAwake = true; });
       } else if (data is String && data.startsWith("IMAGE_ERROR:")) {
-        if (mounted) setState(() { _error = data.substring(12); _isLoading = false; _isAppAwake = true; });
+        if (mounted) setState(() { _error = data.substring(12); _isLoading = false; _isPickingImage = false; _isAppAwake = true; });
       } else if (data == "IMAGE_START_PICK") {
-        if (mounted) setState(() { _isAppAwake = true; });
+        if (mounted) setState(() { _isAppAwake = true; _isPickingImage = true; });
       }
     });
+  }
+
+  // DIRECT GALLERY PICK — same as main app upload button
+  Future<void> _pickAndAnalyzeImage() async {
+    if (mounted) setState(() { _isPickingImage = true; _botResult = null; _error = ''; });
+    try {
+      final picker = ImagePicker();
+      final XFile? picked = await picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 30,
+        maxWidth: 900,
+        maxHeight: 1400,
+      );
+      if (picked == null) {
+        if (mounted) setState(() { _isPickingImage = false; });
+        return;
+      }
+      // Show analyzing state
+      if (mounted) setState(() { _isPickingImage = false; _isLoading = true; });
+      
+      final bytes = await picked.readAsBytes();
+      final base64Img = base64Encode(bytes);
+      final result = await _apiService.analyzeImage(base64Img);
+      if (mounted) setState(() { _botResult = result; _isLoading = false; });
+    } catch (e) {
+      if (mounted) setState(() { _error = 'Image Error: $e'; _isLoading = false; _isPickingImage = false; });
+    }
   }
 
   Future<void> _analyzeText(String text) async {
@@ -1181,42 +1908,7 @@ class _FloatingAssistantBubbleState extends State<FloatingAssistantBubble> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text("Assistant", style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 15, color: Colors.white70)),
-                      GestureDetector(
-                        onTap: _isLoading ? null : () async {
-                          if (mounted) setState(() { _isLoading = true; _botResult = null; _error = ''; });
-                          try {
-                            const url = "sudarshana://open";
-                            await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-                          } catch (e) {
-                            await FlutterOverlayWindow.shareData("OPEN_APP_AND_PICK");
-                          }
-                          
-                          _isAppAwake = false;
-                          for (int i = 0; i < 20; i++) {
-                             if (!_isLoading || _botResult != null || _error.isNotEmpty || _isAppAwake) break; 
-                             await Future.delayed(const Duration(milliseconds: 500));
-                             await FlutterOverlayWindow.shareData("START_IMAGE_PICK_AND_ANALYZE");
-                          }
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.all(6),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.05),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Icon(
-                            _isLoading ? Icons.hourglass_empty : Icons.attach_file, 
-                            size: 16, 
-                            color: const Color(0xFF25D366)
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                  Text("Assistant", style: GoogleFonts.inter(fontWeight: FontWeight.w700, fontSize: 15, color: Colors.white70)),
                   const SizedBox(height: 16),
                   Container(
                     decoration: BoxDecoration(
@@ -1280,26 +1972,29 @@ class _FloatingAssistantBubbleState extends State<FloatingAssistantBubble> {
                   ),
                   const SizedBox(height: 16),
                   GestureDetector(
-                    onTap: _isLoading ? null : () => _analyzeText(_botController.text),
+                    onTap: (_isLoading || _isPickingImage) ? null : () => _analyzeText(_botController.text),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 200),
                       width: double.infinity,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       decoration: BoxDecoration(
-                        gradient: _isLoading
+                        gradient: (_isLoading || _isPickingImage)
                             ? LinearGradient(colors: [const Color(0xFF25D366).withOpacity(0.5), const Color(0xFF128C7E).withOpacity(0.5)])
                             : const LinearGradient(colors: [Color(0xFF25D366), Color(0xFF128C7E)]),
                         borderRadius: BorderRadius.circular(14),
-                        boxShadow: _isLoading ? [] : [BoxShadow(color: const Color(0xFF25D366).withOpacity(0.3), blurRadius: 12, offset: const Offset(0, 4))],
+                        boxShadow: (_isLoading || _isPickingImage) ? [] : [BoxShadow(color: const Color(0xFF25D366).withOpacity(0.3), blurRadius: 12, offset: const Offset(0, 4))],
                       ),
                       child: Center(
-                        child: _isLoading 
+                        child: (_isLoading || _isPickingImage) 
                           ? Row(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
                                 const SizedBox(height: 16, width: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
                                 const SizedBox(width: 10),
-                                Text("Analyzing...", style: GoogleFonts.inter(fontWeight: FontWeight.w700, color: Colors.white, fontSize: 13)),
+                                Text(
+                                  "Analyzing...", 
+                                  style: GoogleFonts.inter(fontWeight: FontWeight.w700, color: Colors.white, fontSize: 13)
+                                ),
                               ],
                             )
                           : Row(

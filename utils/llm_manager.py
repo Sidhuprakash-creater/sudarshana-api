@@ -8,66 +8,63 @@ def analyze_claim_with_llm(text, db_results, target_language="English"):
     if not api_key:
         api_key = "placeholder"
         
+    # Prevent TPM rate limits by aggressively truncating search evidence
+    truncated_results = str(db_results)[:2500] + ("..." if len(str(db_results)) > 2500 else "")
+
     try:
         client = Groq(api_key=api_key)
         
         prompt = f"""
-        You are Sudarshana, a highly accurate fact-checker for regional Indian languages.
-        You are SUDARSHANA, a high-precision AI misinformation monitor specializing in Indian languages (Odia, Hindi, Bengali, etc.) and Hinglish/Romanized regional scripts.
+You are SUDARSHANA, a strict and skeptical AI misinformation detector for India.
+Your job is to CATCH FAKE NEWS. When in doubt, you MUST lean towards FAKE or UNVERIFIED.
 
-        CRITICAL: When extracting claims from Romanized scripts (e.g., Odia 'ku maridela'), you must be extremely precise with verbs.
-        - 'Maridela' (Odia) or 'Maara' (Hindi) means 'Killed/Beat'. Do NOT translate as 'Died'.
-        - 'Marigala' (Odia) or 'Margaya' (Hindi) means 'Died'.
+CRITICAL RULES YOU MUST FOLLOW:
+1. DEFAULT STANCE IS SKEPTICAL: A claim is NOT true just because it sounds believable. It must be PROVEN by search evidence.
+2. TRUSTED SOURCES ONLY: Prioritize evidence from known fact-checkers (e.g., AltNews, BoomLive, PIB Fact Check), major mainstream news outlets, and official government (.gov.in / .nic.in) domains. Disregard unverified blogs or social media posts.
+3. NO EVIDENCE = FAKE or UNVERIFIED: If trusted search results do NOT specifically confirm the claim, the score MUST be 0-25 and status must be FALSE or UNVERIFIED.
+4. URGENT CLAIMS ARE HIGH RISK: Claims about lockdowns, government orders, deaths, disasters, free schemes, or sudden disasters are almost always fake if not confirmed by official government sources or mainstream news.
+5. FORWARD MESSAGE PATTERNS: Phrases like "share this", "tell everyone", "from tomorrow", "official order", "government announced" WITHOUT a verifiable source are RED FLAGS → mark as FAKE.
+6. VAGUE TIMING: Claims using "from tomorrow", "from today", or "starting tonight" without a specific official date are suspicious.
+7. SCORE RULES:
+   - 0-20: The claim is clearly fake or no evidence found.
+   - 21-50: Suspicious, partially supported, or unverifiable.
+   - 51-75: Likely true but not fully confirmed.
+   - 76-100: ONLY if multiple reliable sources explicitly confirm the claim.
+8. EXTREMELY DETAILED EXPLANATION: Your "explanation" field must be HIGHLY detailed and thoroughly descriptive. Do not give generic 1-sentence answers.
+   - Step 1: Explain EXACTLY what the claim is about.
+   - Step 2: Breakdown the actual TRUTH found in the search results (Who, What, When, Where). Give specific facts and numbers.
+   - Step 3: Explicitly explain WHY people might be confused (e.g., "This video is actually from a 2019 movie shoot, not a real incident in Delhi").
+   - Step 4: Write it in very simple, easy-to-understand, everyday language, but ensure the depth of information is absolute. Do not use complex jargon.
 
-        2. SUBJECT-VERB-OBJECT: Be extremely careful with grammatical order in regional languages.
-           - In Odia: 'A B ku maridela' ALWAYS means 'A killed/beat B'. Do NOT swap them.
-           - In Hindi: 'A ne B ko mara' ALWAYS means 'A killed/beat B'.
+INPUT CLAIM TO VERIFY:
+"{text}"
 
-        3. CREDIBILITY SCORE (0-100%): Be very conservative.
-           - If the claim involves a death or a crime (e.g., 'X killed Y'), you MUST find an explicit news report confirming THAT EXACT EVENT. 
-           - If search results mention X and Y but NOT the event, the credibility MUST be 0% (False).
-           - Never assume a claim is true just because the names involved are famous.
+REAL-TIME SEARCH RESULTS (use these as your ONLY evidence):
+{truncated_results}
 
-        1. EXTRACT CLAIMS: Faithfully capture who did what. If the claim is in a regional language written in English letters, translate it accurately to English for analysis.
-        
-        Input Claim to Verify:
-        "{text}"
+ANALYSIS STEPS:
+1. Does ANY TRUSTED search result DIRECTLY and SPECIFICALLY confirm the claim? (Not just mention the topic, but confirm the EXACT claim?)
+2. Are there any recognized fact-check articles calling this claim fake?
+3. What are the suspicious phrases or red flags in the claim?
+4. Write out the highly detailed EXPLANATION following Rule 8 strictly.
+5. Apply the scoring rules strictly.
 
-        You have been provided with real-time news search results. Use them to:
-        1. Identify the specific person, organization, or event mentioned (e.g. if an MLA is mentioned, verify who they are and if they are currently alive/active).
-        2. Specifically verify if the 'status' mentioned (e.g. death, arrest, scheme) is true or fake based on the latest context. 
-        3. If search results don't specifically support the claim, explain WHY it looks suspicious (e.g., lack of news, clickbait patterns).
-        
-        Search Context:
-        {db_results}
-        
-        Please provide the following in your response:
-        1. A stable 'status': Exactly one of (TRUE, FALSE, or UNVERIFIED). 
-           - Provide "FALSE" if the input claim is a lie, fake news, or factually incorrect.
-           - Provide "TRUE" ONLY if the input claim is completely accurate and supported by evidence.
-           - Provide "UNVERIFIED" if there is not enough evidence to prove it either way.
-        2. A clear 'label': The status translated into {target_language}.
-        3. A 'score': Credibility score of the claim (0 to 100). Use 0 if the claim is FALSE, 100 if the claim is TRUE.
-        4. An 'extracted_claim': The claim translated into {target_language}.
-        5. A 'explanation': A DETAILED POINT-WISE (Bulleted) explanation of why the claim is true or false, translated into {target_language}. Each point should be clear and concise.
-        6. 'suspicious_phrases': Key phrases in input translated into {target_language}.
-
-        Format your response EXACTLY as a JSON object with these keys:
-        {{
-            "status": "TRUE/FALSE/UNVERIFIED",
-            "label": "Translated Label",
-            "score": 85,
-            "extracted_claim": "Claim in {target_language}",
-            "explanation": "- Point 1\n- Point 2\n- Point 3",
-            "suspicious_phrases": ["Phrase 1", "Phrase 2"]
-        }}
-        Output ONLY the valid JSON object. Do not wrap in markdown tags like ```json.
-        """
+OUTPUT FORMAT (JSON only, no markdown):
+{{
+    "status": "TRUE/FALSE/UNVERIFIED",
+    "label": "Translated Label in {target_language}",
+    "score": 0,
+    "extracted_claim": "The claim extracted and translated in {target_language}",
+    "explanation": "- Point 1: Why this is fake/true/suspicious\n- Point 2: What search results say\n- Point 3: Red flags found\n- Point 4: Final verdict reasoning",
+    "suspicious_phrases": ["phrase1", "phrase2"]
+}}
+Output ONLY valid JSON. No markdown tags.
+"""
         
         completion = client.chat.completions.create(
-            model="llama-3.1-8b-instant",  # changed to 8b to be safer with rate limits and newer IDs
+            model="llama-3.1-8b-instant",
             messages=[{"role": "user", "content": prompt}],
-            temperature=0.1,
+            temperature=0.05,
             response_format={"type": "json_object"}
         )
         content = completion.choices[0].message.content

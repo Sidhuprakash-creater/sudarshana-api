@@ -20,20 +20,32 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.example.misinfo_guard"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
-        targetSdk = flutter.targetSdkVersion
+        minSdk = flutter.minSdkVersion   
+        targetSdk = 33 
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    // MASTER FIX: Programmatically strip 'specialUse' to allow installation on Android 13
+    applicationVariants.all {
+        outputs.all {
+            val output = this as com.android.build.gradle.internal.api.ApkVariantOutputImpl
+            output.processManifestProvider.get().doLast {
+                val manifestFile = output.processResourcesProvider.get().manifestFile
+                if (manifestFile.exists()) {
+                    var content = manifestFile.readText()
+                    // Remove both the attribute and any potentially conflicting permission
+                    content = content.replace("android:foregroundServiceType=\"specialUse\"", "")
+                    content = content.replace("android:foregroundServiceType=\"none\"", "")
+                    manifestFile.writeText(content)
+                }
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
         }
     }

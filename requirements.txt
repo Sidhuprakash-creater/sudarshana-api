@@ -1,6 +1,14 @@
 fastapi
-uvicorn[standard]
+uvicorn
+pydantic
+python-dotenv
 groq
 tavily-python
-python-dotenv
-python-multipart
+pyaxmlparser
+requests
+aiohttp
+google-cloud-vision
+torch
+transformers
+sentencepiece
+streamlit

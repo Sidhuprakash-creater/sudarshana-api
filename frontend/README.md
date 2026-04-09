@@ -1,16 +1,30 @@
-# misinfo_guard
+# 📱 Sudarshana Mobile App
 
-A new Flutter project.
+The mobile component of the Sudarshana AI suite, built with Flutter.
 
-## Getting Started
+## ✨ Features
+- **Floating AI Bot**: Overlay assistant for system-wide misinformation detection.
+- **Screen Scanning**: Native integration for OCR and claim extraction.
+- **Security Shield**: Mobile security auditor for APK files.
+- **Multilingual UI**: Native support for Odia, Hindi, and Bengali.
 
-This project is a starting point for a Flutter application.
+## 🛠️ Architecture
+- **Framework**: Flutter 3.x
+- **State Management**: Provider / Stateful Widgets
+- **API**: REST integration with FastAPI
+- **Native Services**: Android Accessibility Service, Overlay Window API
 
-A few resources to get you started if this is your first Flutter project:
+## 🚀 Running the App
+1. Ensure you have the Flutter SDK installed.
+2. Run `flutter pub get`.
+3. Connect your Android device.
+4. Run:
+   ```bash
+   flutter run
+   ```
 
-- [Lab: Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://docs.flutter.dev/cookbook)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## 📂 Directory Structure
+- `lib/`: Core Dart code.
+  - `services/`: API and third-party integrations.
+  - `main.dart`: Entry point and UI logic.
+- `android/`: Native Android configuration.
